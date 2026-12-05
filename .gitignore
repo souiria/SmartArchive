@@ -1,0 +1,13 @@
+**/bin/
+**/obj/
+.vs/
+.idea/
+.vscode/
+.env
+.env.*
+!.env.example
+**/App_Data/
+*.db
+*.db-shm
+*.db-wal
+TestResults/

@@ -1,0 +1,188 @@
+@page "/validation"
+@rendermode InteractiveServer
+@using SmartArchive.Application
+@using SmartArchive.Domain
+@using Microsoft.Extensions.DependencyInjection
+@inject IServiceScopeFactory ScopeFactory
+@inject IArchiveSettingsService ArchiveSettings
+@inject ILogger<Validation> Logger
+
+<PageTitle>Review center · Smart Archive</PageTitle>
+
+<MudStack Class="sa-page-header">
+    <MudText Typo="Typo.overline" Class="sa-eyebrow">HUMAN REVIEW REQUIRED</MudText>
+    <MudText Typo="Typo.h4" Class="sa-page-title">Review center</MudText>
+    <MudText Class="sa-page-subtitle">Compare each PDF with its suggestions and correct the fields before approval.</MudText>
+</MudStack>
+
+@if (_docs.Count == 0)
+{
+    <MudPaper Outlined="true" Class="sa-surface sa-empty-state">
+        <MudIcon Icon="@Icons.Material.Filled.TaskAlt" Color="Color.Success" Size="Size.Large" />
+        <MudText Typo="Typo.h6" Class="sa-panel-title mt-3">The review queue is empty</MudText>
+        <MudText Class="sa-page-subtitle mb-5">New uploads will appear here after analysis.</MudText>
+        <MudButton Href="/depot" Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.CloudUpload">Upload a document</MudButton>
+    </MudPaper>
+}
+else
+{
+    <MudStack Spacing="4">
+        @foreach (var document in _docs)
+        {
+            <MudPaper Outlined="true" Class="sa-surface sa-validation-card">
+                <MudGrid Spacing="0">
+                    <MudItem xs="12" lg="7">
+                        <div class="sa-preview-pane">
+                            <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween" Class="sa-preview-toolbar">
+                                <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2">
+                                    <MudIcon Icon="@Icons.Material.Filled.PictureAsPdf" Color="Color.Error" />
+                                    <MudText Typo="Typo.body2">@document.FileName</MudText>
+                                    <MudText Typo="Typo.caption" Class="sa-page-subtitle">Uploaded @document.UploadedAt.ToLocalTime().ToString("MMM d, yyyy")</MudText>
+                                </MudStack>
+                                <MudButton Href="@($"/api/documents/{document.Id}/file")" Target="_blank" Variant="Variant.Text" EndIcon="@Icons.Material.Filled.OpenInNew">Open PDF</MudButton>
+                            </MudStack>
+                            <iframe title="PDF preview: @document.FileName" class="sa-preview-frame" src="/api/documents/@document.Id/file"></iframe>
+                        </div>
+                    </MudItem>
+                    <MudItem xs="12" lg="5">
+                        <div class="sa-validation-form">
+                            <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Icon="@Icons.Material.Filled.AutoAwesome" Class="sa-review-alert mb-3">
+                                <MudStack Row="true" Justify="Justify.SpaceBetween"><MudText Typo="Typo.body2">Suggestion signal — for guidance</MudText><MudChip T="string" Size="Size.Small" Color="ConfidenceColor(document.Confidence)" Variant="Variant.Filled">@document.Confidence.ToString("P0")</MudChip></MudStack>
+                                <MudText Typo="Typo.caption">Where available, the score uses Azure word-level OCR confidence plus rule-based category evidence. It is not a trained document-classifier probability. Human approval is still required.</MudText>
+                            </MudAlert>
+                            @if (!string.IsNullOrWhiteSpace(document.Warnings)) { <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined" Class="mb-3">@document.Warnings</MudAlert> }
+                            <MudTextField @bind-Value="document.Title" Label="Document title" Variant="Variant.Outlined" Margin="Margin.Dense" FullWidth="true" />
+                            <MudSelect T="string" @bind-Value="document.DepartmentName" Label="Suggested department" Variant="Variant.Outlined" Margin="Margin.Dense" FullWidth="true">
+                                @foreach (var department in _departments) { <MudSelectItem T="string" Value="@department.Name">@department.Name</MudSelectItem> }
+                            </MudSelect>
+                            <MudTextField @bind-Value="document.Category" Label="Category" Variant="Variant.Outlined" Margin="Margin.Dense" FullWidth="true" />
+                            <MudDatePicker Date="ToDateTime(document.DocumentDate)" DateChanged="@(value => UpdateDate(document, value))" Label="Document date" HelperText="Select with the calendar button. Used in the archive path; if blank, the upload date is used." DateFormat="MM/dd/yyyy" Adornment="Adornment.End" AdornmentIcon="@Icons.Material.Filled.CalendarMonth" AdornmentAriaLabel="Open document date calendar" PickerVariant="PickerVariant.Dialog" OpenTo="OpenTo.Date" Clearable="true" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                            <MudTextField @bind-Value="document.ReferenceNumber" Label="Reference number" Variant="Variant.Outlined" Margin="Margin.Dense" FullWidth="true" />
+                            <MudTextField @bind-Value="document.ReviewerComment" Label="Review comment" Variant="Variant.Outlined" Margin="Margin.Dense" Lines="2" FullWidth="true" />
+                            @if (!string.IsNullOrEmpty(document.ExtractedText)) { <MudExpansionPanels Class="mb-3"><MudExpansionPanel Text="Text extracted from the PDF"><MudText Typo="Typo.body2" Class="text-wrap">@document.ExtractedText</MudText></MudExpansionPanel></MudExpansionPanels> }
+                            <MudStack Row="true" Spacing="2" Class="mt-2" Style="flex-wrap:wrap">
+                                <MudButton OnClick="@(async () => await ReviewAsync(document, true))" Disabled="@(_reviewingDocumentId.HasValue)" Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Verified">
+                                    @(_reviewingDocumentId == document.Id ? "Saving..." : "Approve and archive")
+                                </MudButton>
+                                <MudButton OnClick="@(async () => await ReviewAsync(document, false))" Disabled="@(_reviewingDocumentId.HasValue)" Variant="Variant.Outlined" Color="Color.Error" StartIcon="@Icons.Material.Filled.DeleteForever">Reject &amp; delete PDF</MudButton>
+                                <MudButton OnClick="@(() => RequestDelete(document))" Disabled="@(_reviewingDocumentId.HasValue)" Variant="Variant.Text" Color="Color.Error" StartIcon="@Icons.Material.Filled.DeleteOutline">Delete</MudButton>
+                            </MudStack>
+                            @if (_deleteConfirmationId == document.Id)
+                            {
+                                <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Class="mt-3">
+                                    <MudText>Delete this PDF from storage? The document’s audit record will be retained.</MudText>
+                                    <MudStack Row="true" Spacing="2" Class="mt-2">
+                                        <MudButton OnClick="@(async () => await DeleteAsync(document))" Disabled="@(_reviewingDocumentId.HasValue)" Variant="Variant.Filled" Color="Color.Error" StartIcon="@Icons.Material.Filled.Delete">@(_reviewingDocumentId == document.Id ? "Deleting..." : "Confirm delete")</MudButton>
+                                        <MudButton OnClick="@CancelDelete" Disabled="@(_reviewingDocumentId.HasValue)" Variant="Variant.Text">Cancel</MudButton>
+                                    </MudStack>
+                                </MudAlert>
+                            }
+                        </div>
+                    </MudItem>
+                </MudGrid>
+            </MudPaper>
+        }
+    </MudStack>
+}
+
+@if (!string.IsNullOrEmpty(_message))
+{
+    <MudAlert Severity="@_messageSeverity" Variant="Variant.Filled" Class="mt-4">@_message</MudAlert>
+}
+
+@code {
+    private List<ArchiveDocument> _docs = [];
+    private List<Department> _departments = [];
+    private string _message = string.Empty;
+    private Severity _messageSeverity = Severity.Success;
+    private string _reviewer = "Smart Archive reviewer";
+    private Guid? _reviewingDocumentId;
+    private Guid? _deleteConfirmationId;
+
+    protected override async Task OnInitializedAsync()
+    {
+        using var scope = ScopeFactory.CreateScope();
+        var repository = scope.ServiceProvider.GetRequiredService<IDocumentRepository>();
+        _departments = (await repository.DepartmentsAsync()).ToList();
+        _docs = (await repository.ListAsync(status: DocumentStatus.PendingValidation)).ToList();
+        _reviewer = (await ArchiveSettings.GetAsync()).DisplayName;
+    }
+
+    private async Task ReviewAsync(ArchiveDocument document, bool approve)
+    {
+        if (_reviewingDocumentId.HasValue) return;
+        _reviewingDocumentId = document.Id;
+        _message = string.Empty;
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            var workflow = scope.ServiceProvider.GetRequiredService<IDocumentWorkflow>();
+            var storageActionSucceeded = await workflow.ReviewAsync(
+                document.Id,
+                document.Title,
+                document.DepartmentName,
+                document.Category,
+                document.DocumentDate,
+                document.ReferenceNumber,
+                document.ReviewerComment ?? string.Empty,
+                _reviewer,
+                approve);
+            _docs.Remove(document);
+            _deleteConfirmationId = null;
+            _messageSeverity = Severity.Success;
+            _message = approve
+                ? storageActionSucceeded ? "Document approved and archived. The audit log was saved." : "Document approved and archived, but the PDF could not be moved to the selected folder. Check the warning and storage logs."
+                : storageActionSucceeded ? "Document rejected, its PDF was removed, and the audit log was saved." : "Document rejected and removed from the queue, but the PDF could not be deleted. Check the warning and storage logs.";
+        }
+        catch (Exception exception)
+        {
+            Logger.LogError(exception, "Could not {ReviewAction} document {DocumentId}.", approve ? "approve" : "reject", document.Id);
+            _messageSeverity = Severity.Error;
+            _message = $"Could not {(approve ? "approve" : "reject")} this document. It remains in the review queue. {exception.Message}";
+        }
+        finally
+        {
+            _reviewingDocumentId = null;
+        }
+    }
+
+    private void RequestDelete(ArchiveDocument document)
+    {
+        _message = string.Empty;
+        _deleteConfirmationId = document.Id;
+    }
+
+    private void CancelDelete() => _deleteConfirmationId = null;
+
+    private async Task DeleteAsync(ArchiveDocument document)
+    {
+        if (_reviewingDocumentId.HasValue) return;
+        _reviewingDocumentId = document.Id;
+        _message = string.Empty;
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            var workflow = scope.ServiceProvider.GetRequiredService<IDocumentWorkflow>();
+            var reason = string.IsNullOrWhiteSpace(document.ReviewerComment) ? "Manually deleted from the validation queue." : document.ReviewerComment;
+            var pdfRemoved = await workflow.DeleteAsync(document.Id, _reviewer, reason);
+            _docs.Remove(document);
+            _deleteConfirmationId = null;
+            _messageSeverity = Severity.Success;
+            _message = pdfRemoved ? "Document deleted. The PDF was removed and its audit record retained." : "Document marked deleted and its audit record retained, but the PDF could not be removed. Check the warning and storage logs.";
+        }
+        catch (Exception exception)
+        {
+            Logger.LogError(exception, "Could not delete document {DocumentId}.", document.Id);
+            _messageSeverity = Severity.Error;
+            _message = $"Could not delete this document. It remains in the review queue. {exception.Message}";
+        }
+        finally
+        {
+            _reviewingDocumentId = null;
+        }
+    }
+
+    private static DateTime? ToDateTime(DateOnly? value) => value.HasValue ? value.Value.ToDateTime(TimeOnly.MinValue) : null;
+    private static void UpdateDate(ArchiveDocument document, DateTime? value) => document.DocumentDate = value.HasValue ? DateOnly.FromDateTime(value.Value) : null;
+    private static Color ConfidenceColor(double value) => value >= .8 ? Color.Success : value >= .55 ? Color.Warning : Color.Error;
+}
